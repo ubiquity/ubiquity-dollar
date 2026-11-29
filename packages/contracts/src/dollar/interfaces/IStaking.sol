@@ -87,6 +87,15 @@ interface IStaking {
      */
     function getStakingPoolsLength() external view returns (uint256);
 
+    /**
+     * @notice Returns additional Governance token emission destinations
+     * @return Configured recipients and their emission rates in basis points
+     */
+    function getGovernanceEmissionDestinations()
+        external
+        view
+        returns (LibStaking.EmissionDestination[] memory);
+
     //==================
     // Public methods
     //==================
@@ -168,6 +177,18 @@ interface IStaking {
      */
     function setGovernanceTreasuryDivider(
         uint256 newGovernanceTreasuryDivider
+    ) external;
+
+    /**
+     * @notice Replaces additional Governance token emission destinations (admin only)
+     * @dev Rates are relative to staker rewards, not total emissions, and do not reduce
+     * staker or treasury rewards. For example, 5,000 basis points mints an additional
+     * 0.5 tokens per token minted for stakers. Total rates cannot exceed 10,000.
+     * Accrued rewards are settled with the previous configuration first.
+     * @param destinations Nonzero recipients and rates; an empty list disables additional emissions
+     */
+    function setGovernanceEmissionDestinations(
+        LibStaking.EmissionDestination[] calldata destinations
     ) external;
 
     /**

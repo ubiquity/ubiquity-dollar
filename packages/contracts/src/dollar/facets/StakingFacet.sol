@@ -68,6 +68,15 @@ contract StakingFacet is IStaking, Modifiers {
         return LibStaking.getStakingPoolsLength();
     }
 
+    /// @inheritdoc IStaking
+    function getGovernanceEmissionDestinations()
+        external
+        view
+        returns (LibStaking.EmissionDestination[] memory)
+    {
+        return LibStaking.getGovernanceEmissionDestinations();
+    }
+
     //==================
     // Public methods
     //==================
@@ -133,6 +142,13 @@ contract StakingFacet is IStaking, Modifiers {
         uint256 newGovernanceTreasuryDivider
     ) external onlyAdmin {
         LibStaking.setGovernanceTreasuryDivider(newGovernanceTreasuryDivider);
+    }
+
+    /// @inheritdoc IStaking
+    function setGovernanceEmissionDestinations(
+        LibStaking.EmissionDestination[] calldata destinations
+    ) external onlyAdmin nonReentrant {
+        LibStaking.setGovernanceEmissionDestinations(destinations);
     }
 
     /// @inheritdoc IStaking

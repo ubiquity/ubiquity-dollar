@@ -22,6 +22,15 @@ library LibStaking {
         bytes32(uint256(keccak256("ubiquity.contracts.staking.storage")) - 1) &
             ~bytes32(uint256(0xff));
 
+    /// @notice Basis-point precision for additional Governance token emissions
+    uint256 constant EMISSION_BPS_DENOMINATOR = 10_000;
+
+    /// @notice Additional emissions as a fraction of the rewards minted for stakers
+    struct EmissionDestination {
+        address recipient;
+        uint256 emissionBps;
+    }
+
     /**
      * @notice Info of each user
      * @dev Reward debt explanation:
@@ -73,6 +82,8 @@ library LibStaking {
         uint256 totalAllocationPoints;
         /// @notice The block number when Governance token mining starts
         uint256 startBlock;
+        /// @notice Additional emission destinations, independent of treasury rewards
+        EmissionDestination[] governanceEmissionDestinations;
     }
 
     /**
@@ -108,6 +119,8 @@ library LibStaking {
     event GovernanceTreasuryDividerSet(
         uint256 indexed newGovernanceTreasuryDivider
     );
+    /// @notice Emitted when additional emission destinations are replaced
+    event GovernanceEmissionDestinationsSet(EmissionDestination[] destinations);
     /// @notice Emitted on staking LP tokens
     event Stake(address indexed user, uint256 indexed poolId, uint256 amount);
     /// @notice Emitted when new staking pool created
@@ -269,6 +282,18 @@ library LibStaking {
         return stakingStore.poolInfo.length;
     }
 
+    /**
+     * @notice Returns additional Governance token emission destinations
+     * @return Configured recipients and their emission rates in basis points
+     */
+    function getGovernanceEmissionDestinations()
+        internal
+        view
+        returns (EmissionDestination[] memory)
+    {
+        return stakingStorage().governanceEmissionDestinations;
+    }
+
     //==================
     // Public methods
     //==================
@@ -379,6 +404,20 @@ library LibStaking {
                 store.treasuryAddress,
                 governanceReward.div(stakingStore.governanceTreasuryDivider)
             );
+        }
+        uint256 length = stakingStore.governanceEmissionDestinations.length;
+        for (uint256 i = 0; i < length; ++i) {
+            EmissionDestination storage destination = stakingStore
+                .governanceEmissionDestinations[i];
+            uint256 emissionAmount = governanceReward
+                .mul(destination.emissionBps)
+                .div(EMISSION_BPS_DENOMINATOR);
+            if (emissionAmount > 0) {
+                stakingStore.rewardToken.mint(
+                    destination.recipient,
+                    emissionAmount
+                );
+            }
         }
         stakingStore.rewardToken.mint(address(this), governanceReward);
         pool.accumulatedGovernancePerShare = pool
@@ -492,6 +531,42 @@ library LibStaking {
         StakingStorage storage stakingStore = stakingStorage();
         stakingStore.governanceTreasuryDivider = newGovernanceTreasuryDivider;
         emit GovernanceTreasuryDividerSet(newGovernanceTreasuryDivider);
+    }
+
+    /**
+     * @notice Replaces additional Governance token emission destinations
+     * @dev Settles accrued rewards using the old destinations before replacing them.
+     * Total additional emissions cannot exceed 100% of staker rewards.
+     * @param destinations Recipients and basis-point rates; an empty list disables additional emissions
+     */
+    function setGovernanceEmissionDestinations(
+        EmissionDestination[] memory destinations
+    ) internal {
+        uint256 totalBps;
+        uint256 length = destinations.length;
+        for (uint256 i = 0; i < length; ++i) {
+            require(
+                destinations[i].recipient != address(0),
+                "Staking: emission recipient is zero"
+            );
+            require(
+                destinations[i].emissionBps > 0,
+                "Staking: emission rate is zero"
+            );
+            totalBps = totalBps.add(destinations[i].emissionBps);
+            require(
+                totalBps <= EMISSION_BPS_DENOMINATOR,
+                "Staking: emission rates exceed 100%"
+            );
+        }
+
+        massUpdateStakingPools();
+        StakingStorage storage stakingStore = stakingStorage();
+        delete stakingStore.governanceEmissionDestinations;
+        for (uint256 i = 0; i < length; ++i) {
+            stakingStore.governanceEmissionDestinations.push(destinations[i]);
+        }
+        emit GovernanceEmissionDestinationsSet(destinations);
     }
 
     /**
