@@ -22,7 +22,9 @@
     "tsx": "^3.12.2"
   },
   "scripts": {
-    "test:unit": "forge test",
+    "test:unit": "forge test && yarn test:bonding-debt-final",
+    "test:bonding-debt-final": "node --test scripts/bonding-debt-final/prepare-test.mjs",
+    "prepare:bonding-debt-final": "node scripts/bonding-debt-final/prepare.mjs",
     "test:slither": "slither . --compile-force-framework foundry",
     "test:echidna": "echidna-test . --config echidna.config.yml",
     "test:coverage": "forge coverage",
