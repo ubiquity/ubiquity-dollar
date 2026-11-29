@@ -14,6 +14,7 @@ contract StakingFacetTest is DiamondTestSetup {
     MockERC20 stakeToken;
 
     address user = makeAddr("user");
+    address emissionRecipient = makeAddr("emissionRecipient");
 
     event GovernanceBonusEndBlockSet(
         uint256 indexed newGovernanceBonusEndBlock
@@ -24,6 +25,9 @@ contract StakingFacetTest is DiamondTestSetup {
     event GovernancePerBlockSet(uint256 indexed newGovernancePerBlock);
     event GovernanceTreasuryDividerSet(
         uint256 indexed newGovernanceTreasuryDivider
+    );
+    event GovernanceEmissionDestinationsSet(
+        LibStaking.EmissionDestination[] destinations
     );
     event Stake(address indexed user, uint256 indexed poolId, uint256 amount);
     event StakingPoolCreated(
@@ -883,6 +887,283 @@ contract StakingFacetTest is DiamondTestSetup {
         assertEq(poolInfo.lastRewardBlock, 11);
         assertEq(newTotalAllocationPoints, 50);
         assertEq(poolInfo.allocationPoints, 50);
+    }
+
+    //======================
+    // Additional emissions
+    //======================
+
+    function testGetGovernanceEmissionDestinations_ShouldBeEmptyByDefault()
+        public
+    {
+        assertEq(stakingFacet.getGovernanceEmissionDestinations().length, 0);
+    }
+
+    function testSetGovernanceEmissionDestinations_ShouldReplaceDestinations()
+        public
+    {
+        LibStaking.EmissionDestination[] memory destinations =
+            new LibStaking.EmissionDestination[](2);
+        destinations[0] = LibStaking.EmissionDestination(emissionRecipient, 500);
+        destinations[1] = LibStaking.EmissionDestination(user, 1_000);
+
+        vm.expectEmit(address(stakingFacet));
+        emit GovernanceEmissionDestinationsSet(destinations);
+        vm.prank(admin);
+        stakingFacet.setGovernanceEmissionDestinations(destinations);
+
+        LibStaking.EmissionDestination[] memory stored = stakingFacet
+            .getGovernanceEmissionDestinations();
+        assertEq(stored.length, 2);
+        assertEq(stored[0].recipient, emissionRecipient);
+        assertEq(stored[0].emissionBps, 500);
+        assertEq(stored[1].recipient, user);
+        assertEq(stored[1].emissionBps, 1_000);
+
+        vm.prank(admin);
+        stakingFacet.setGovernanceEmissionDestinations(
+            _emissionDestinations(user, 5_000)
+        );
+        stored = stakingFacet.getGovernanceEmissionDestinations();
+        assertEq(stored.length, 1);
+        assertEq(stored[0].recipient, user);
+        assertEq(stored[0].emissionBps, 5_000);
+    }
+
+    function testSetGovernanceEmissionDestinations_ShouldRevert_IfNotAdmin()
+        public
+    {
+        vm.expectRevert("Manager: Caller is not admin");
+        vm.prank(user);
+        stakingFacet.setGovernanceEmissionDestinations(
+            _emissionDestinations(emissionRecipient, 5_000)
+        );
+    }
+
+    function testSetGovernanceEmissionDestinations_ShouldRevert_IfRecipientIsZero()
+        public
+    {
+        vm.expectRevert("Staking: emission recipient is zero");
+        vm.prank(admin);
+        stakingFacet.setGovernanceEmissionDestinations(
+            _emissionDestinations(address(0), 5_000)
+        );
+    }
+
+    function testSetGovernanceEmissionDestinations_ShouldRevert_IfRateIsZero()
+        public
+    {
+        vm.expectRevert("Staking: emission rate is zero");
+        vm.prank(admin);
+        stakingFacet.setGovernanceEmissionDestinations(
+            _emissionDestinations(emissionRecipient, 0)
+        );
+    }
+
+    function testSetGovernanceEmissionDestinations_ShouldRevert_IfRateExceedsLimit()
+        public
+    {
+        vm.expectRevert("Staking: emission rates exceed 100%");
+        vm.prank(admin);
+        stakingFacet.setGovernanceEmissionDestinations(
+            _emissionDestinations(emissionRecipient, 10_001)
+        );
+    }
+
+    function testSetGovernanceEmissionDestinations_ShouldRevert_IfTotalExceedsLimit()
+        public
+    {
+        LibStaking.EmissionDestination[] memory destinations =
+            new LibStaking.EmissionDestination[](2);
+        destinations[0] = LibStaking.EmissionDestination(emissionRecipient, 6_000);
+        destinations[1] = LibStaking.EmissionDestination(user, 5_000);
+
+        vm.expectRevert("Staking: emission rates exceed 100%");
+        vm.prank(admin);
+        stakingFacet.setGovernanceEmissionDestinations(destinations);
+        assertEq(stakingFacet.getGovernanceEmissionDestinations().length, 0);
+    }
+
+    function testUpdateStakingPool_ShouldMintAdditionalEmissionsWithoutReducingRewards()
+        public
+    {
+        address maintenance = makeAddr("maintenance");
+        address bot = makeAddr("bot");
+        LibStaking.EmissionDestination[] memory destinations =
+            new LibStaking.EmissionDestination[](3);
+        destinations[0] = LibStaking.EmissionDestination(emissionRecipient, 5_000);
+        destinations[1] = LibStaking.EmissionDestination(maintenance, 500);
+        destinations[2] = LibStaking.EmissionDestination(bot, 1_000);
+        vm.prank(admin);
+        stakingFacet.setGovernanceEmissionDestinations(destinations);
+
+        vm.prank(user);
+        stakingFacet.stake(0, 50 ether);
+        vm.roll(block.number + 10);
+        stakingFacet.updateStakingPool(0);
+
+        assertEq(rewardToken.balanceOf(emissionRecipient), 5 ether);
+        assertEq(rewardToken.balanceOf(maintenance), 0.5 ether);
+        assertEq(rewardToken.balanceOf(bot), 1 ether);
+        assertEq(rewardToken.balanceOf(admin), 2 ether);
+        assertEq(rewardToken.balanceOf(address(diamond)), 10 ether);
+        assertEq(stakingFacet.getPendingStakingRewards(0, user), 10 ether);
+        (, , , , , uint256 rewardAmount, , ) = stakingFacet.getStakingSettings();
+        assertEq(rewardAmount, 10 ether);
+        assertEq(rewardToken.totalSupply(), 18.5 ether);
+
+        vm.prank(user);
+        stakingFacet.unstake(0, 50 ether);
+        assertEq(rewardToken.balanceOf(user), 10 ether);
+        assertEq(rewardToken.balanceOf(emissionRecipient), 5 ether);
+        (, , , , , rewardAmount, , ) = stakingFacet.getStakingSettings();
+        assertEq(rewardAmount, 0);
+    }
+
+    function testSetGovernanceEmissionDestinations_ShouldNotApplyRetroactively()
+        public
+    {
+        vm.prank(user);
+        stakingFacet.stake(0, 50 ether);
+        vm.roll(block.number + 10);
+
+        vm.prank(admin);
+        stakingFacet.setGovernanceEmissionDestinations(
+            _emissionDestinations(emissionRecipient, 5_000)
+        );
+        assertEq(rewardToken.balanceOf(emissionRecipient), 0);
+        assertEq(rewardToken.balanceOf(address(diamond)), 10 ether);
+
+        vm.roll(block.number + 10);
+        vm.prank(user);
+        stakingFacet.unstake(0, 50 ether);
+        assertEq(rewardToken.balanceOf(emissionRecipient), 5 ether);
+        assertEq(rewardToken.balanceOf(user), 20 ether);
+        assertEq(rewardToken.balanceOf(admin), 4 ether);
+    }
+
+    function testSetGovernanceEmissionDestinations_ShouldSettleOldDestinations()
+        public
+    {
+        vm.prank(admin);
+        stakingFacet.setGovernanceEmissionDestinations(
+            _emissionDestinations(emissionRecipient, 5_000)
+        );
+        vm.prank(user);
+        stakingFacet.stake(0, 50 ether);
+        vm.roll(block.number + 10);
+
+        address newRecipient = makeAddr("newRecipient");
+        vm.prank(admin);
+        stakingFacet.setGovernanceEmissionDestinations(
+            _emissionDestinations(newRecipient, 1_000)
+        );
+        assertEq(rewardToken.balanceOf(emissionRecipient), 5 ether);
+        assertEq(rewardToken.balanceOf(newRecipient), 0);
+
+        vm.roll(block.number + 10);
+        stakingFacet.updateStakingPool(0);
+        assertEq(rewardToken.balanceOf(emissionRecipient), 5 ether);
+        assertEq(rewardToken.balanceOf(newRecipient), 1 ether);
+        assertEq(rewardToken.balanceOf(address(diamond)), 20 ether);
+    }
+
+    function testSetGovernanceEmissionDestinations_ShouldSettleAllPoolsBeforeDisabling()
+        public
+    {
+        vm.startPrank(admin);
+        stakingFacet.setGovernanceEmissionDestinations(
+            _emissionDestinations(emissionRecipient, 5_000)
+        );
+        stakingFacet.createStakingPool(300, stakeToken);
+        vm.stopPrank();
+        vm.startPrank(user);
+        stakingFacet.stake(0, 50 ether);
+        stakingFacet.stake(1, 50 ether);
+        vm.stopPrank();
+        vm.roll(block.number + 10);
+
+        LibStaking.EmissionDestination[] memory destinations =
+            new LibStaking.EmissionDestination[](0);
+        vm.prank(admin);
+        stakingFacet.setGovernanceEmissionDestinations(destinations);
+        assertEq(stakingFacet.getGovernanceEmissionDestinations().length, 0);
+        assertEq(rewardToken.balanceOf(emissionRecipient), 5 ether);
+        assertEq(rewardToken.balanceOf(address(diamond)), 10 ether);
+        assertEq(stakingFacet.getPendingStakingRewards(0, user), 2.5 ether);
+        assertEq(stakingFacet.getPendingStakingRewards(1, user), 7.5 ether);
+
+        vm.roll(block.number + 10);
+        stakingFacet.massUpdateStakingPools();
+        assertEq(rewardToken.balanceOf(emissionRecipient), 5 ether);
+        assertEq(rewardToken.balanceOf(admin), 4 ether);
+        assertEq(rewardToken.balanceOf(address(diamond)), 20 ether);
+    }
+
+    function testUpdateStakingPool_ShouldNotMintExtraEmissionsWithoutNewRewards()
+        public
+    {
+        vm.prank(admin);
+        stakingFacet.setGovernanceEmissionDestinations(
+            _emissionDestinations(emissionRecipient, 5_000)
+        );
+        vm.roll(block.number + 10);
+        stakingFacet.updateStakingPool(0);
+        assertEq(rewardToken.balanceOf(emissionRecipient), 0);
+
+        vm.prank(user);
+        stakingFacet.stake(0, 50 ether);
+        stakingFacet.updateStakingPool(0);
+        assertEq(rewardToken.balanceOf(emissionRecipient), 0);
+
+        vm.roll(block.number + 10);
+        stakingFacet.updateStakingPool(0);
+        stakingFacet.updateStakingPool(0);
+        assertEq(rewardToken.balanceOf(emissionRecipient), 5 ether);
+    }
+
+    function testUpdateStakingPool_ShouldRoundAdditionalEmissionsDown() public {
+        vm.startPrank(admin);
+        stakingFacet.setGovernancePerBlock(0.0001 ether + 1);
+        stakingFacet.setGovernanceEmissionDestinations(
+            _emissionDestinations(emissionRecipient, 5_000)
+        );
+        vm.stopPrank();
+        vm.prank(user);
+        stakingFacet.stake(0, 50 ether);
+        vm.roll(block.number + 1);
+        stakingFacet.updateStakingPool(0);
+        assertEq(rewardToken.balanceOf(emissionRecipient), 0.00005 ether);
+        assertEq(rewardToken.balanceOf(address(diamond)), 0.0001 ether + 1);
+    }
+
+    function testUpdateStakingPool_ShouldSupportFullAdditionalEmissionRate()
+        public
+    {
+        vm.startPrank(admin);
+        stakingFacet.setGovernanceTreasuryDivider(0);
+        stakingFacet.setGovernanceEmissionDestinations(
+            _emissionDestinations(emissionRecipient, 10_000)
+        );
+        vm.stopPrank();
+        vm.prank(user);
+        stakingFacet.stake(0, 50 ether);
+        vm.roll(block.number + 10);
+        vm.prank(user);
+        stakingFacet.unstake(0, 50 ether);
+
+        assertEq(rewardToken.balanceOf(emissionRecipient), 10 ether);
+        assertEq(rewardToken.balanceOf(user), 10 ether);
+        assertEq(rewardToken.balanceOf(admin), 0);
+    }
+
+    function _emissionDestinations(address recipient, uint256 emissionBps)
+        private
+        pure
+        returns (LibStaking.EmissionDestination[] memory destinations)
+    {
+        destinations = new LibStaking.EmissionDestination[](1);
+        destinations[0] = LibStaking.EmissionDestination(recipient, emissionBps);
     }
 
     //======================
